@@ -345,70 +345,55 @@ resumen_general <- tibble(
   potential_chart_files = n_graficos
 )
 
+# Personality: playful rules, evaluated in order. Require 10 files for
+# specialization, 20 timed saves for night hours and 15 days for weekends.
+p <- resumen_lenguajes$pct
+k <- length(p)
+diversity <- if (k > 1) -sum(p * log(p)) / log(k) else 0
+share <- function(formats) sum(p[resumen_lenguajes$lenguaje %in% formats])
+night <- sum(reloj$n[reloj$hora >= 22 | reloj$hora < 5]) / max(1, sum(reloj$n))
+weekend <- fines_semana$dias_fin_de_semana / max(1, nrow(actividad_diaria))
+stats_mix <- share(c("R","Stata","SAS"))
+reports <- share(c("R Markdown","Quarto","Jupyter"))
+top <- resumen_lenguajes$lenguaje[1]
+pct_text <- function(x) sprintf("%.1f%%",100*x)
+profile <- function(title,line,reason) list(title=title,line=line,reason=reason)
+persona <- if (nrow(master) < 10) {
+  profile("The Explorer","A few files. Plenty of possibilities.",
+          "Fewer than 10 files. Too early to pick a specialty.")
+} else if (sum(reloj$n) >= 20 && night >= .4) {
+  profile("The Night Owl","The moon saw your final draft.",
+          paste(pct_text(night),"of timed saves fell between 10 PM and 5 AM."))
+} else if (nrow(actividad_diaria) >= 15 && weekend >= .45) {
+  profile("The Weekend Warrior","Saturday had a few more rows.",
+          paste(pct_text(weekend),"of observed days were weekends."))
+} else if (n_graficos >= 10 && n_graficos >= .75*nrow(master)) {
+  profile("The Data Artist","You came for the data. You stayed for the palette.",
+          paste(n_graficos,"possible charts for",nrow(master),"code files."))
+} else if (reports >= .5) {
+  profile("The Academic Survivor","One more render before the deadline.",
+          paste(pct_text(reports),"of files were notebooks or reports."))
+} else if (p[1] >= .65) {
+  title <- switch(top, R="The R Evangelist", Python="The Pythonista",
+                  SQL="The Query Whisperer", "The Specialist")
+  profile(title,"You know exactly which tool to reach for.",
+          paste(top,"accounted for",pct_text(p[1]),"of your files."))
+} else if (stats_mix >= .6 &&
+           sum(p[resumen_lenguajes$lenguaje %in% c("R","Stata","SAS")] >= .15) >= 2) {
+  profile("The Statistical Alchemist","One dataset. Several schools of thought.",
+          paste("R, Stata and SAS together made up",pct_text(stats_mix),"of files."))
+} else if (k >= 4 && diversity >= .75) {
+  profile("The Polyglot","You switch syntax like you switch tabs.",
+          paste(k,"formats with a normalized Shannon score of",sprintf("%.2f",diversity)))
+} else {
+  profile("The Generalist","A different tool for every question.",
+          paste(k,"formats. The largest share was",pct_text(p[1])))
+}
+resumen_general$personality <- persona$title
+resumen_general$personality_reason <- persona$reason
 print(knitr::kable(resumen_general))
 print(knitr::kable(resumen_lenguajes))
-
-# Visual identity ------------------------------------------------------
-
-font_family <- "sans"
-base_palette <- c(
-  "R" = "#C2F970", "SQL" = "#FF90E8", "Stata" = "#B8A1FF",
-  "Python" = "#FFC857", "Quarto" = "#71E5FF", "Jupyter" = "#FF9B73",
-  "R Markdown" = "#95D5B2"
-)
-
-languages <- sort(unique(master$lenguaje))
-extra_languages <- setdiff(languages, names(base_palette))
-extra_palette <- if (length(extra_languages)) {
-  set_names(hue_pal(l = 75, c = 70)(length(extra_languages)), extra_languages)
-} else character(0)
-paleta <- c(base_palette, extra_palette)
-
-fondo <- "#171717"
-theme_wrapped <- theme_minimal(base_family = font_family, base_size = 11) +
-  theme(
-    plot.background = element_rect(fill = fondo, colour = NA),
-    panel.background = element_rect(fill = fondo, colour = NA),
-    text = element_text(colour = "white"),
-    axis.text = element_text(colour = "white"),
-    panel.grid.major.y = element_line(colour = "#353535"),
-    panel.grid.major.x = element_blank(),
-    panel.grid.minor = element_blank(),
-    plot.title = element_text(size = 23, face = "bold"),
-    plot.subtitle = element_text(size = 12, colour = "grey80"),
-    plot.caption = element_text(size = 9, colour = "grey75", hjust = 0),
-    legend.position = "bottom",
-    legend.title = element_blank(),
-    plot.margin = margin(18, 18, 18, 18)
-  )
-
-# Charts ---------------------------------------------------------------
-
-# Limit the ranking to seven categories for legibility; the CSV is complete.
 ranking <- resumen_lenguajes %>% slice_head(n = 7)
-top_formats <- resumen_lenguajes %>%
-  filter(n == max(n)) %>% pull(lenguaje)
-top_title <- if (length(top_formats) == 1L) {
-  paste0("Your top format:\n", top_formats)
-} else "A tie at the top."
-
-plot_lenguajes <- ggplot(ranking, aes(n, fct_reorder(lenguaje, n), fill = lenguaje)) +
-  geom_col(width = 0.7) +
-  geom_text(aes(label = paste0(n, " / ", percent(pct, accuracy = 0.1))),
-            hjust = -0.08, colour = "white", family = font_family, size = 3.6) +
-  scale_fill_manual(values = paleta) +
-  scale_x_continuous(expand = expansion(mult = c(0, 0.55))) +
-  labs(
-    title = top_title,
-    subtitle = paste(nrow(master), "eligible code files"),
-    caption = paste("FILE COUNTS, NOT TIME SPENT /", wrapped_year),
-    x = NULL, y = NULL
-  ) +
-  theme_wrapped +
-  theme(axis.text.x = element_blank(), panel.grid = element_blank(),
-        legend.position = "none", axis.text.y = element_text(size = 11))
-
-# Calendar arranged by month for a readable 4:5 card.
 calendario <- tibble(dia = seq.Date(start_date, end_date, by = "day")) %>%
   left_join(actividad_diaria, by = "dia") %>%
   mutate(
@@ -421,93 +406,201 @@ calendario <- tibble(dia = seq.Date(start_date, end_date, by = "day")) %>%
     ) + 1L
   )
 
-plot_calendario <- ggplot(calendario, aes(dia_semana, semana, fill = n)) +
-  geom_tile(width = 0.86, height = 0.86) +
-  facet_wrap(~mes, ncol = 3, drop = FALSE) +
-  scale_fill_gradientn(colours = c("#303030", "#648F39", "#C2F970"), trans = "sqrt") +
-  scale_x_continuous(breaks = 1:7, labels = c("M", "T", "W", "T", "F", "S", "S"),
-                     limits = c(0.5, 7.5)) +
-  scale_y_reverse(breaks = NULL, limits = c(6.5, 0.5)) +
-  coord_equal() +
-  labs(title = "A year in code.",
-       subtitle = paste(nrow(actividad_diaria), "observed modification days"),
-       caption = "Last modification dates only. Future days are omitted.",
-       x = NULL, y = NULL) +
-  theme_wrapped +
-  theme(panel.grid = element_blank(), strip.text = element_text(colour = "white"),
-        axis.text.x = element_text(size = 7), legend.position = "bottom")
-
-plot_horarios <- ggplot(reloj, aes(hora, n)) +
-  geom_col(fill = "#B8A1FF", width = 0.8) +
-  scale_x_continuous(breaks = seq(0, 23, 3),
-                     labels = sprintf("%02d:00", seq(0, 23, 3)),
-                     limits = c(-0.5, 23.5)) +
-  coord_polar(start = 0) +
-  labs(title = "When data calls.",
-       subtitle = if (nrow(horarios)) "Your observed coding clock" else "No timed modifications found",
-       caption = "Local time of last recorded file modification. Not working hours.",
-       x = NULL, y = NULL) +
-  theme_wrapped +
-  theme(axis.text.y = element_blank(), panel.grid.major.x = element_blank())
-
-plot_evolucion <- ggplot(evolucion, aes(mes, n, fill = lenguaje)) +
-  geom_col(width = 23) +
-  scale_fill_manual(values = paleta) +
-  scale_x_date(date_breaks = "2 months", date_labels = "%b") +
-  labs(title = "Your coding eras.",
-       subtitle = "A year of changing interests",
-       caption = paste("Last modification dates /", wrapped_year),
-       x = NULL, y = "Files") +
-  theme_wrapped
-
-if (!is.na(milestone_date) && milestone_date >= start_date && milestone_date <= end_date) {
-  plot_evolucion <- plot_evolucion +
-    geom_vline(xintercept = milestone_date, colour = "white", linetype = "dashed") +
-    labs(subtitle = if (nzchar(milestone_label)) milestone_label else "A milestone in your year")
+library(grid)
+card <- function(name,bg) {
+  png(file.path(output_dir,paste0(name,".png")),1080,1350,res=144,bg=bg)
+  grid.newpage()
 }
+txt <- function(x,y,s,label,col,align="left",weight=2,width=476) {
+ label <- as.character(label)
+ probe <- textGrob(label,gp=gpar(fontfamily="sans",fontface=weight,fontsize=s))
+ measured <- convertWidth(grobWidth(probe),"in",valueOnly=TRUE)*72
+ s <- s*min(1,width/max(1,measured))
+ grid.text(label,x=x/540,y=1-y/675,just=c(align,"centre"),
+ gp=gpar(fontfamily="sans",fontface=weight,fontsize=s,col=col))
+}
+boxx <- function(x,y,w,h,col) {
+ if(w>0 && h>0) grid.rect(x/540,1-y/675,w/540,h/675,just=c("left","top"),gp=gpar(fill=col,col=NA))
+}
+num <- function(n) format(n,big.mark=",",scientific=FALSE,trim=TRUE)
+peak <- which.max(reloj$n)
+shade <- function(n) c("#E4DBCA","#BEB0F7","#9076FA","#5C3CC7","#201940")[1+findInterval(n,c(1,2,3,5))]
+card("01_top_formats","#15141C")
+txt(32,37,13,"DATA ANALYST WRAPPED","#FFF9EC","left",2)
+txt(508,37,13,paste0(wrapped_year,"   /   01"),"#FFF9EC","right",2)
+boxx(32,61,476,2,"#FFF9EC")
+txt(32,117,46,"Your top formats","#FFF9EC","left",2)
+txt(32,177,24,paste(num(nrow(master)), "files across", nrow(resumen_lenguajes), "formats"),"#CBF65C","left",2)
+colors <- c("#CBF65C","#FF94CB","#B7ABFF","#FFBC66","#76DFE3","#FD8B64","#ECE5D7")
+for(i in seq_len(nrow(ranking))) {
+ y <- 239+(i-1)*54
+ txt(32,y,16,ranking$lenguaje[i],"#FFF9EC",width=116)
+ boxx(157,y-10,226*ranking$n[i]/max(ranking$n),20,colors[i])
+ txt(508,y,15,paste0(num(ranking$n[i]),"   ",sprintf("%.1f%%",100*ranking$pct[i])),"#FFF9EC","right",width=117)
+}
+boxx(32,612,476,1,"#FFF9EC")
+txt(32,640,13,"Ranked by file count. Each file counts once.","#FFF9EC","left",1)
+dev.off()
+card("02_coding_calendar","#FFF9EC")
+txt(32,37,13,"DATA ANALYST WRAPPED","#15141C","left",2)
+txt(508,37,13,paste0(wrapped_year,"   /   02"),"#15141C","right",2)
+boxx(32,61,476,2,"#15141C")
+txt(32,115,44,paste(nrow(actividad_diaria),"days on record"),"#15141C","left",2)
+txt(32,169,21,paste("Longest streak   /  ", resumen_general$longest_observed_streak,"days"),"#5C3CC7","left",2)
+for(m in 0:11) {
+ x <- 32+m%%4*123
+ y <- 215+(m%/%4)*121
+ txt(x,y,13,toupper(month.abb[m+1]),"#15141C")
+ z <- calendario[as.integer(calendario$mes)==m+1,]
+ for(j in seq_len(nrow(z))) boxx(x+(z$dia_semana[j]-1)*14,y+15+(z$semana[j]-1)*14,12,12,shade(z$n[j]))
+}
+txt(32,586,13,"Files per day","#15141C","left",2)
+boxx(157,580,12,12,"#E4DBCA")
+txt(174,586,12,"0","#15141C","left",2)
+boxx(227,580,12,12,"#BEB0F7")
+txt(244,586,12,"1","#15141C","left",2)
+boxx(297,580,12,12,"#9076FA")
+txt(314,586,12,"2","#15141C","left",2)
+boxx(367,580,12,12,"#5C3CC7")
+txt(384,586,12,"3-4","#15141C","left",2)
+boxx(437,580,12,12,"#201940")
+txt(454,586,12,"5+","#15141C","left",2)
+boxx(32,612,476,1,"#15141C")
+txt(32,640,13,"Monday first. Only the last modification of each file is visible.","#15141C","left",1)
+dev.off()
+card("03_coding_clock","#FF94CB")
+txt(32,37,13,"DATA ANALYST WRAPPED","#15141C","left",2)
+txt(508,37,13,paste0(wrapped_year,"   /   03"),"#15141C","right",2)
+boxx(32,61,476,2,"#15141C")
+txt(32,116,44,"Peak hour","#15141C","left",2)
+txt(26,221,99,if(sum(reloj$n)>0) sprintf("%02d:00",reloj$hora[peak]) else "N/A","#15141C","left",2)
+txt(32,309,20,paste(num(reloj$n[peak]),"files last saved during this hour"),"#15141C","left",2)
+for(i in 1:24){
+ h <- 175*reloj$n[i]/max(1,reloj$n)
+ boxx(32+(i-1)*20,540-h,15,h,if(i==peak) "#FFF9EC" else "#15141C")
+}
+boxx(32,540,476,2,"#15141C")
+txt(39,565,13,"00","#15141C","centre",2)
+txt(99,565,13,"03","#15141C","centre",2)
+txt(159,565,13,"06","#15141C","centre",2)
+txt(219,565,13,"09","#15141C","centre",2)
+txt(279,565,13,"12","#15141C","centre",2)
+txt(339,565,13,"15","#15141C","centre",2)
+txt(399,565,13,"18","#15141C","centre",2)
+txt(459,565,13,"21","#15141C","centre",2)
+boxx(32,612,476,1,"#15141C")
+txt(32,640,13,"Local time. Each file contributes its last save only.","#15141C","left",1)
+dev.off()
+# Remaining cards share a header, baseline and footer.
+ink <- "#15141C"
+paper <- "#FFF9EC"
+lime <- "#CBF65C"
+purple <- "#B7ABFF"
+orange <- "#FFBC66"
+frame <- function(id,name,bg,fg,title,note) {
+  card(paste0(id,"_",name), bg)
+  txt(32,37,13,"DATA ANALYST WRAPPED",fg)
+  txt(508,37,13,paste0(wrapped_year,"   /   ",id),fg,"right")
+  boxx(32,61,476,2,fg)
+  txt(32,115,44,title,fg)
+  boxx(32,612,476,1,fg)
+  txt(32,640,13,note,fg,"left",1)
+}
+# Monthly composition: keep color assignments consistent with card 01.
+keys <- head(ranking$lenguaje,4)
+bucket <- function(x) ifelse(x %in% keys, x, "Other")
+groups <- c(keys,if(k>4) "Other")
+monthly <- evolucion %>%
+  mutate(m=month(mes),format_group=bucket(lenguaje)) %>%
+  group_by(m,format_group) %>% summarise(total=sum(n),.groups="drop")
+totals <- vapply(1:12,function(i) sum(monthly$total[monthly$m==i]),numeric(1))
+frame("04","monthly_evolution",ink,paper,"Your coding eras",
+      "Monthly file counts by last modification date.")
+txt(32,173,21,if(max(totals)>0) paste("Peak month  / ",month.name[which.max(totals)],
+    " / ",num(max(totals)),"files") else "No observed modifications", lime)
+for(i in 1:12) {
+  x <- 34+(i-1)*40
+  y <- 468
+  for(j in seq_along(groups)) {
+    h <- 230*sum(monthly$total[monthly$m==i & monthly$format_group==groups[j]])/max(1,totals)
+    boxx(x,y-h,30,h,colors[j])
+    y <- y-h
+  }
+  if(totals[i]>0) txt(x+15,y-14,12,num(totals[i]),paper,"centre",width=38)
+  txt(x+15,488,11,toupper(month.abb[i]),paper,"centre")
+}
+boxx(32,468,476,1,paper)
+for(j in seq_along(groups)){
+  x <- 32+(j-1)%%3*160
+  y <- 536+(j-1)%/%3*33
+  boxx(x,y-6,12,12,colors[j])
+  txt(x+20,y,14,groups[j],paper,width=135)
+}
+if(!is.na(milestone_date) && in_period(milestone_date)) {
+  txt(32,202,14,paste(format(milestone_date,"%b %d"),milestone_label),paper)
+}
+dev.off()
 
-# Source labels can be anonymized in configuration.
-plot_eras <- ggplot(eras, aes(era, pct, fill = lenguaje)) +
-  geom_col(width = 0.7) +
-  scale_fill_manual(values = paleta) +
-  scale_x_discrete(labels = function(x) str_wrap(x, width = 15)) +
-  scale_y_continuous(labels = label_percent()) +
-  labs(title = "Same nerd.\nDifferent sources.",
-       subtitle = "Your coding toolbox by inventory",
-       caption = "Distribution of eligible code files by source.",
-       x = NULL, y = NULL) +
-  theme_wrapped +
-  theme(axis.text.x = element_text(size = 10))
+sources <- eras %>% count(era,wt=n,sort=TRUE,name="files")
+if(nrow(sources)>1){
+  frame("05","source_comparison",purple,ink,"Different sources",
+        "Top format and its share within each source. Up to six sources shown.")
+  txt(32,174,21,paste(nrow(sources),"sources  / ",num(nrow(master)),"files"),ink)
+  for(i in seq_len(min(6,nrow(sources)))){
+    z <- eras %>% filter(era==sources$era[i]) %>% arrange(desc(n),lenguaje)
+    y <- 236+(i-1)*63
+    txt(32,y,17,str_trunc(str_squish(z$era[1]),24),ink,width=216)
+    txt(508,y,16,paste(z$lenguaje[1],pct_text(z$pct[1])),ink,"right",width=238)
+    boxx(32,y+18,476,10,paper)
+    boxx(32,y+18,476*z$pct[1],10,ink)
+  }
+} else {
+  frame("05","source_comparison",purple,ink,"Your weekend mix",
+        "Each date with a last modification counts once, regardless of file count.")
+  txt(25,245,102,if(nrow(actividad_diaria)) pct_text(weekend) else "N/A",ink)
+  txt(32,347,22,"of observed days fell on a weekend",ink)
+  day_counts <- tabulate(wday(actividad_diaria$dia,week_start=1),nbins=7)
+  for(i in 1:7){
+    x <- 32+(i-1)*69
+    h <- 130*day_counts[i]/max(1,day_counts)
+    boxx(x,537-h,58,h,if(i>=6) paper else ink)
+    txt(x+29,520-h,14,day_counts[i],ink,"centre")
+    txt(x+29,565,13,c("MON","TUE","WED","THU","FRI","SAT","SUN")[i],ink,"centre")
+  }
+}
+dev.off()
 
-plot_graficos <- ggplot() +
-  annotate("text", x = 0.5, y = 0.85, label = "DATA MADE VISIBLE.",
-           family = font_family, size = 6, colour = fondo) +
-  annotate("text", x = 0.5, y = 0.52, label = format(n_graficos, big.mark = ","),
-           family = font_family, size = 34, colour = fondo) +
-  annotate("text", x = 0.5, y = 0.27, label = "Potential chart files",
-           family = font_family, size = 6, colour = fondo) +
-  annotate("text", x = 0.5, y = 0.12, label = "Detected from extensions and paths.",
-           family = font_family, size = 3.7, colour = fondo) +
-  coord_cartesian(xlim = c(0, 1), ylim = c(0, 1)) +
-  theme_void() +
-  theme(plot.background = element_rect(fill = "#FF90E8", colour = NA))
+frame("06","potential_charts",orange,ink,"Data made visible",
+      "Estimated from file paths and extensions. Some matches may be documents.")
+txt(25,251,122,num(n_graficos),ink)
+txt(32,356,23,"possible chart exports",ink)
+txt(32,399,17,paste("Among",num(nrow(graficos)),"image and document files"),ink,"left",1)
+hits <- graficos %>% filter(probable_grafico) %>% count(Extension,sort=TRUE)
+for(i in seq_len(min(3,nrow(hits)))) {
+  y <- 463+44*(i-1)
+  txt(32,y,16,toupper(hits$Extension[i]),ink)
+  boxx(114,y-8,300*hits$n[i]/max(hits$n),16,ink)
+  txt(508,y,16,num(hits$n[i]),ink,"right",width=86)
+}
+dev.off()
 
-# Export ---------------------------------------------------------------
-
-plots <- list(
-  "01_top_formats" = plot_lenguajes,
-  "02_coding_calendar" = plot_calendario,
-  "03_coding_clock" = plot_horarios,
-  "04_monthly_evolution" = plot_evolucion,
-  "05_source_comparison" = plot_eras,
-  "06_potential_charts" = plot_graficos
-)
-
-iwalk(plots, ~ ggsave(
-  filename = file.path(output_dir, paste0(.y, ".png")),
-  plot = .x, width = 6, height = 7.5, units = "in", dpi = 180, bg = NULL
-))
-
+frame("07","personality",lime,ink,"Analyst personality",
+      "A playful reading of your file metadata. Rules are in wrapped.R.")
+txt(32,203,26,"THE",ink)
+words <- str_split(sub("^The ","",persona$title)," ")[[1]]
+for(i in seq_along(words)) txt(28,277+77*(i-1),74,words[i],ink)
+if(length(words)==1) {
+  parts <- c(head(p,6),sum(tail(p,max(0,k-6))))
+  for(i in seq_along(parts)) if(parts[i]>0) {
+    x <- 32+476*sum(parts[seq_len(i-1)])
+    boxx(x,365,476*parts[i],15,if(i==7) ink else colors[i+1])
+  }
+}
+txt(32,432,21,persona$line,ink)
+boxx(32,480,476,2,ink)
+txt(32,519,14,"WHY THIS MATCH?",ink)
+txt(32,560,18,persona$reason,ink,"left",1)
+dev.off()
 # Aggregated statistics only: no source paths or filenames are exported.
 # Source names may still be sensitive; review outputs before sharing.
 tables <- list(
