@@ -1,15 +1,9 @@
-# Data Analyst Wrapped
-# Run from the repository root: source("wrapped.R")
-# Input: one or more CSV inventories; original files are not required.
-
-# Libraries ------------------------------------------------------------
-
-if (!requireNamespace("pacman", quietly = TRUE)) {
-  install.packages("pacman", repos = "https://cloud.r-project.org")
-}
-
-pacman::p_load(tidyverse, lubridate, scales, knitr)
-
+# Run source("wrapped.R") from the project root. Defaults to synthetic data.
+local({
+library(tidyverse)
+library(lubridate)
+library(scales)
+if (!requireNamespace("knitr", quietly = TRUE)) stop("Install knitr first.")
 # Configuration --------------------------------------------------------
 
 wrapped_year <- as.integer(format(Sys.Date(), "%Y"))
@@ -31,7 +25,19 @@ source_labels <- c() # e.g. c(work = "Industry", home = "Personal")
 
 milestone_date <- as.Date(NA) # optional, e.g. as.Date("2026-09-14")
 milestone_label <- ""
-use_google_font <- FALSE # optional Cal Sans; offline default uses sans
+mode <- "demo"
+privacy_mode <- TRUE
+export_inventory <- export_detailed_statistics <- FALSE
+sys.source(if (file.exists("config.R")) "config.R" else "config.example.R",
+           envir = environment())
+stopifnot(mode %in% c("demo", "folders", "csv"))
+if (!identical(privacy_mode, FALSE)) {
+  export_inventory <- export_detailed_statistics <- FALSE
+  source_labels <- NULL
+  milestone_date <- as.Date(NA)
+}
+output_dir <- file.path("Output", if (mode == "demo") "Demo" else
+                          if (identical(privacy_mode, FALSE)) "Detailed" else "Private")
 
 excluded_directories <- c(
   "dist", "build", "_internal", "site-packages", "dist-packages",
@@ -92,7 +98,7 @@ if (is.na(start_date) || end_date < start_date) {
   stop("Choose a valid year that has already started.")
 }
 
-dir.create(input_dir, recursive = TRUE, showWarnings = FALSE)
+
 dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
 
 # Helpers --------------------------------------------------------------
@@ -129,64 +135,73 @@ is_dependency <- function(path) {
 
 # Load inventories -----------------------------------------------------
 
-csv_files <- list.files(
-  input_dir, pattern = "\\.csv$", full.names = TRUE, ignore.case = TRUE
-)
-
-if (!length(csv_files)) {
-  stop("Place your inventory CSVs in Input/ and run again.")
+if (mode == "folders") {
+  sys.source("extraer_inventario.R", envir = environment())
+  inventories <- extraer_inventario(
+    carpetas, c(excluded_directories, ".rproj.user", "$recycle.bin", "system volume information"),
+    substring(c(language_dictionary$Extension, chart_extensions), 2),
+    chart_pattern, "Output"
+  )
+} else {
+  files <- if (mode == "demo") "examples/archivos_demo.csv" else
+    list.files(input_dir, pattern = "\\.csv$", full.names = TRUE, ignore.case = TRUE)
+  if (!length(files)) stop("No inventory CSV found.")
+  ids <- str_remove(tools::file_path_sans_ext(basename(files)),
+                    regex("^(archivos_|files_|inventory_)", ignore_case = TRUE))
+  if (anyDuplicated(ids) || any(!nzchar(ids))) stop("Use unique source names.")
+  inventories <- setNames(as.list(files), ids)
 }
+if (length(setdiff(backup_sources, names(inventories)))) stop("Unknown backup source.")
+if (isTRUE(export_inventory)) dir.create(file.path(output_dir, "Inventories"), showWarnings = FALSE)
 
-source_names <- tools::file_path_sans_ext(basename(csv_files)) %>%
-  str_remove(regex("^(archivos_|files_|inventory_)", ignore_case = TRUE))
-
-if (anyDuplicated(source_names)) stop("Inventory source names must be unique.")
-if (length(setdiff(backup_sources, source_names))) {
-  warning("Some backup_sources do not match inventory filenames.")
-}
-
-required_columns <- c(
-  "Name", "FullName", "Extension", "Length", "CreationTime", "LastWriteTime"
-)
-
-archivos <- set_names(csv_files, source_names) %>%
-  imap_dfr(function(file, source_name) {
-    data <- read_csv(
-      file, col_types = cols(.default = col_character()),
-      show_col_types = FALSE
-    )
-    missing_columns <- setdiff(required_columns, names(data))
-    if (length(missing_columns)) {
-      stop(paste(basename(file), "is missing:", paste(missing_columns, collapse = ", ")))
-    }
-
-    order <- if (source_name %in% names(source_date_orders)) {
-      unname(source_date_orders[source_name])
-    } else date_order
-
-    data %>%
-      select(all_of(required_columns)) %>%
-      mutate(
-        origen = source_name,
-        fecha_creacion = parse_timestamp(CreationTime, order),
-        fecha_modificacion = parse_timestamp(LastWriteTime, order)
-      )
-  }) %>%
-  mutate(
-    Extension = str_to_lower(str_trim(Extension)),
-    Length = suppressWarnings(as.numeric(Length)),
-    ruta = str_replace_all(FullName, fixed("\\"), "/"),
-    carpeta = dirname(ruta),
-    dia_creacion = local_date(fecha_creacion),
-    dia_modificacion = local_date(fecha_modificacion),
-    dependencia = is_dependency(coalesce(ruta, "")),
-    creacion_confiable = !origen %in% backup_sources,
-    modificacion_en_periodo = in_period(dia_modificacion),
-    creacion_en_periodo = creacion_confiable & in_period(dia_creacion)
-  ) %>%
-  filter(!is.na(ruta), nzchar(ruta)) %>%
-  left_join(language_dictionary, by = "Extension") %>%
-  distinct(origen, ruta, .keep_all = TRUE)
+archivos <- imap_dfr(inventories, function(item, id) {
+  data <- if (is.character(item)) read_csv(
+    item, col_types = cols(.default = col_character()), show_col_types = FALSE,
+    progress = FALSE
+  ) else item
+  required <- c("Extension", "Length", "CreationTime", "LastWriteTime")
+  if (!all(required %in% names(data))) stop("Missing inventory columns.")
+  if ("FullName" %in% names(data)) {
+    data <- data %>%
+      mutate(ruta = chartr("\\", "/", FullName)) %>%
+      filter(!is.na(ruta), nzchar(ruta)) %>%
+      distinct(ruta, .keep_all = TRUE) %>%
+      mutate(dependencia = is_dependency(ruta),
+             probable_grafico = str_to_lower(Extension) == ".gph" |
+               str_detect(ruta, regex(chart_pattern, ignore_case = TRUE)))
+  } else {
+    if (!all(c("file_id", "probable_grafico") %in% names(data))) stop("Invalid inventory.")
+    data <- distinct(data, file_id, .keep_all = TRUE)
+    if (!"dependencia" %in% names(data)) data$dependencia <- FALSE
+  }
+  idx <- match(id, names(inventories))
+  ord <- if (id %in% names(source_date_orders)) source_date_orders[[id]] else date_order
+  clean <- data %>%
+    transmute(Extension = str_to_lower(str_trim(Extension)),
+              Length = suppressWarnings(as.numeric(Length)),
+              fecha_creacion = parse_timestamp(CreationTime, ord),
+              tiene_hora = str_detect(LastWriteTime, "[0-9]{1,2}:[0-9]{2}"),
+              fecha_modificacion = parse_timestamp(LastWriteTime, ord),
+              dependencia = as.logical(dependencia),
+              probable_grafico = as.logical(probable_grafico)) %>%
+    filter(Extension %in% c(language_dictionary$Extension, chart_extensions))
+  if (isTRUE(export_inventory)) {
+    clean %>%
+      transmute(file_id = sprintf("file_%07d", row_number()), Extension, Length,
+                CreationTime = format(fecha_creacion, "%Y-%m-%d %H:%M:%S", tz = timezone),
+                LastWriteTime = format(fecha_modificacion, "%Y-%m-%d %H:%M:%S", tz = timezone),
+                dependencia, probable_grafico) %>%
+      write_csv(file.path(output_dir, "Inventories", paste0("inventory_", idx, ".csv")), na = "")
+  }
+  clean %>% mutate(origen = if (identical(privacy_mode, FALSE)) id else paste("Source", idx),
+                   creacion_confiable = !id %in% backup_sources)
+}) %>%
+  mutate(dia_creacion = local_date(fecha_creacion),
+         dia_modificacion = local_date(fecha_modificacion),
+         modificacion_en_periodo = in_period(dia_modificacion),
+         creacion_en_periodo = creacion_confiable & in_period(dia_creacion)) %>%
+  left_join(language_dictionary, by = "Extension")
+rm(inventories)
 
 scripts <- archivos %>%
   filter(!is.na(lenguaje))
@@ -253,7 +268,7 @@ rachas <- actividad_diaria %>%
   arrange(desc(dias), inicio)
 
 horarios <- actividad %>%
-  filter(str_detect(LastWriteTime, "\\d{1,2}:\\d{2}")) %>%
+  filter(tiene_hora) %>%
   mutate(
     hora = hour(fecha_modificacion),
     horario = case_when(
@@ -299,9 +314,7 @@ tamanos <- master %>%
   arrange(desc(kib_totales))
 
 graficos <- archivos %>%
-  filter(!dependencia, Extension %in% chart_extensions, modificacion_en_periodo) %>%
-  mutate(probable_grafico = Extension == ".gph" |
-           str_detect(ruta, regex(chart_pattern, ignore_case = TRUE)))
+  filter(!dependencia, Extension %in% chart_extensions, modificacion_en_periodo)
 
 resumen_graficos <- graficos %>%
   count(origen, probable_grafico)
@@ -338,19 +351,6 @@ print(knitr::kable(resumen_lenguajes))
 # Visual identity ------------------------------------------------------
 
 font_family <- "sans"
-if (use_google_font && requireNamespace("showtext", quietly = TRUE) &&
-    requireNamespace("sysfonts", quietly = TRUE)) {
-  font_family <- tryCatch({
-    sysfonts::font_add_google("Cal Sans", "cal_sans")
-    showtext::showtext_auto()
-    showtext::showtext_opts(dpi = 180)
-    "cal_sans"
-  }, error = function(e) {
-    message("Cal Sans unavailable; using sans.")
-    "sans"
-  })
-}
-
 base_palette <- c(
   "R" = "#C2F970", "SQL" = "#FF90E8", "Stata" = "#B8A1FF",
   "Python" = "#FFC857", "Quarto" = "#71E5FF", "Jupyter" = "#FF9B73",
@@ -527,7 +527,9 @@ tables <- list(
   chart_candidates = resumen_graficos
 )
 
-iwalk(tables, ~ write_csv(.x, file.path(output_dir, paste0(.y, ".csv"))))
+if (isTRUE(export_detailed_statistics)) iwalk(tables, ~ write_csv(.x, file.path(output_dir, paste0(.y, ".csv"))))
 
 message("Wrapped created in ", normalizePath(output_dir))
 message("Review results before sharing. Never commit private inventory CSVs.")
+invisible(NULL)
+})
