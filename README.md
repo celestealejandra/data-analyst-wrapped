@@ -53,6 +53,10 @@ file.copy("config.example.R", "config.R", overwrite = FALSE)
 
 Edit `config.R`. The script uses this file whenever it exists. Keep your personal paths here and leave [config.example.R](config.example.R) as the public template.
 
+### Choose your folders carefully.
+
+Select directories containing your own projects, such as coursework, research or personal repositories. Scanning your entire user directory may include third-party code, application files and software dependencies, which can distort your results.
+
 ### Scan project folders
 
 Set these values in `config.R`. Replace the example paths with folders that exist on your computer. One folder is enough. The setting `carpetas` means folders.
